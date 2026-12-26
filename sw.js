@@ -1,131 +1,77 @@
-// ==========================================
-// SOLLO ERP - OFFLINE SERVICE WORKER (v5.2 Enterprise)
-// ==========================================
-
-// --- NEW CODE: Bump the version to 5.5 to clear the cache! ---
-const CACHE_NAME = 'sollo-erp-v5.5-enterprise';
-// --- END OF NEW CODE ---
-
-const TIMEOUT_MS = 3000; // 3-second timeout to defeat Lie-Fi
-
-// Critical assets to cache immediately upon installation
-const ASSETS_TO_CACHE = [
+const CACHE_NAME = 'courier-printer-v24';
+const CDN_CACHE_NAME = 'courier-printer-cdn-v1';
+const LOCAL_ASSETS = [
     './',
     './index.html',
     './style.css',
-    './app.js',
-    './ui.js',
     './db.js',
-    './utils.js',
     './cloud.js',
-    './icon-192.png', // Add this!
-    './icon-512.png', // Add this!
+    './ui.js',
+    './script.js',
     './manifest.json',
-    'https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:opsz,wght,FILL,GRAD@24,400,0,0',
-    'https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js',
-    'https://cdnjs.cloudflare.com/ajax/libs/flatpickr/4.6.13/flatpickr.min.css',
-    'https://cdnjs.cloudflare.com/ajax/libs/flatpickr/4.6.13/flatpickr.min.js'
+    './icon-192.png',
+    './icon-512.png'
 ];
-
-// 1. Install Event
+const CDN_ASSETS = [
+    'https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap',
+    'https://fonts.googleapis.com/css2?family=Material+Symbols+Rounded:opsz,wght,FILL,GRAD@24,400,1,0',
+    'https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js',
+    'https://cdnjs.cloudflare.com/ajax/libs/mammoth/1.6.0/mammoth.browser.min.js',
+    'https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js',
+    'https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js',
+    'https://cdnjs.cloudflare.com/ajax/libs/qrcode-generator/1.4.4/qrcode.min.js'
+];
 self.addEventListener('install', (event) => {
-    event.waitUntil(
-        caches.open(CACHE_NAME).then((cache) => {
-            console.log('[Service Worker] Caching v5.2 enterprise assets');
-            return cache.addAll(ASSETS_TO_CACHE);
-        })
-    );
-    self.skipWaiting(); 
+    event.waitUntil((async () => {
+        const appCache = await caches.open(CACHE_NAME);
+        await Promise.all(LOCAL_ASSETS.map((url) => appCache.add(new Request(url, { cache: 'reload' })).catch(() => {})));
+        const cdnCache = await caches.open(CDN_CACHE_NAME);
+        await Promise.all(CDN_ASSETS.map(async (url) => {
+            const existing = await cdnCache.match(url);
+            if (existing) return;
+            try {
+                const res = await fetch(new Request(url, { cache: 'reload' }));
+                if (res && (res.ok || res.type === 'opaque')) await cdnCache.put(url, res);
+            } catch (e) {}
+        }));
+        await self.skipWaiting();
+    })());
 });
-
-// 2. Activate Event
 self.addEventListener('activate', (event) => {
     event.waitUntil(
-        caches.keys().then((cacheNames) => {
-            return Promise.all(
-                cacheNames.map((cacheName) => {
-                    if (cacheName !== CACHE_NAME) {
-                        console.log('[Service Worker] Clearing old cache:', cacheName);
-                        return caches.delete(cacheName);
-                    }
-                })
-            );
-        })
+        caches.keys().then((keys) =>
+            Promise.all(keys.filter((k) => k !== CACHE_NAME && k !== CDN_CACHE_NAME).map((k) => caches.delete(k)))
+        ).then(() => self.clients.claim())
     );
-    self.clients.claim(); 
 });
-
-// 3. Fetch Event (Split Strategy for Ultimate Speed)
 self.addEventListener('fetch', (event) => {
-    // Strictly ignore blob and data URLs
-    if (event.request.url.startsWith('blob:') || event.request.url.startsWith('data:')) return;
     if (event.request.method !== 'GET') return;
-
-    const url = new URL(event.request.url);
-    const isStaticAsset = url.pathname.endsWith('.css') || url.pathname.endsWith('.js') || url.pathname.endsWith('.png') || url.hostname.includes('fonts') || url.hostname.includes('cdnjs');
-
-    if (isStaticAsset) {
-        // STRATEGY 1: CACHE-FIRST (For CSS, JS, Fonts, Images)
-        // Instantly loads from hardware. Updates cache silently in the background.
-        event.respondWith(
-            caches.match(event.request).then((cachedResponse) => {
-                const fetchPromise = fetch(event.request).then((networkResponse) => {
-                    if (networkResponse && networkResponse.status === 200) {
-                        caches.open(CACHE_NAME).then((cache) => cache.put(event.request, networkResponse.clone()));
-                    }
-                    return networkResponse;
-                }).catch(() => { console.log('[Service Worker] Offline: Using static cached asset.'); });
-
-                return cachedResponse || fetchPromise;
-            })
-        );
-    } else {
-        // STRATEGY 2: NETWORK-FIRST with Timeout Fallback (For HTML / App Shell)
-        // Ensures you always get the latest UI updates if online.
-        event.respondWith(
-            new Promise((resolve) => {
-                let isResolved = false;
-
-                const timeoutId = setTimeout(() => {
-                    if (!isResolved) {
-                        caches.match(event.request).then((cachedResponse) => {
-                            if (cachedResponse) {
-                                isResolved = true;
-                                resolve(cachedResponse);
-                            }
-                        });
-                    }
-                }, TIMEOUT_MS);
-
-                fetch(event.request).then((networkResponse) => {
-                    clearTimeout(timeoutId);
-                    if (!isResolved) {
-                        if (networkResponse && networkResponse.status === 200 && !event.request.url.startsWith('chrome-extension')) {
-                            const responseToCache = networkResponse.clone();
-                            caches.open(CACHE_NAME).then((cache) => cache.put(event.request, responseToCache));
-                        }
-                        isResolved = true;
-                        resolve(networkResponse);
-                    }
-                }).catch(() => {
-                    clearTimeout(timeoutId);
-                    if (!isResolved) {
-                        caches.match(event.request).then((cachedResponse) => {
-                            if (cachedResponse) {
-                                resolve(cachedResponse);
-                            } else {
-                                if (event.request.mode === 'navigate' || event.request.headers.get('accept').includes('text/html')) {
-                                    caches.match('./index.html', { ignoreSearch: true }).then((cachedHtml) => {
-                                        resolve(cachedHtml || new Response('<div style="text-align:center; padding:50px; font-family:sans-serif;"><h2>App Offline</h2><p>Please check your connection and reload.</p></div>', { status: 503, headers: { 'Content-Type': 'text/html' } }));
-                                    });
-                                } else {
-                                    resolve(new Response('', { status: 503, statusText: 'Service Unavailable' }));
-                                }
-                            }
-                        });
-                    }
-                });
-            })
-        );
+    const url = event.request.url;
+    if (url.includes('accounts.google.com') || url.includes('googleapis.com') || url.includes('postalpincode.in') || url.includes('openstreetmap.org') || url.includes('zippopotam.us')) {
+        return;
     }
+    const isCdn = url.includes('cdnjs.cloudflare.com') || url.includes('fonts.googleapis.com') || url.includes('fonts.gstatic.com');
+    if (isCdn) {
+        event.respondWith(
+            caches.open(CDN_CACHE_NAME).then((cache) =>
+                cache.match(event.request).then((cached) => {
+                    if (cached) return cached;
+                    return fetch(event.request).then((res) => {
+                        if (res && (res.ok || res.type === 'opaque')) cache.put(event.request, res.clone());
+                        return res;
+                    }).catch(() => cached);
+                })
+            )
+        );
+        return;
+    }
+    event.respondWith(
+        fetch(event.request).then((res) => {
+            if (res && res.status === 200 && res.type === 'basic') {
+                const copy = res.clone();
+                caches.open(CACHE_NAME).then((cache) => cache.put(event.request, copy));
+            }
+            return res;
+        }).catch(() => caches.match(event.request, { ignoreSearch: true }))
+    );
 });
